@@ -144,7 +144,7 @@
           .then(function () { return queued(id, function () { return call(BLE, 'connect', { deviceId: id, timeout: 12000 }); }, 15000); });
       };
       return attempt().catch(function () { return pause(1500).then(attempt); })
-        .then(function () { self.connected = true; self._live = true; self._svcs = null; return self; }, function (e) {
+        .then(function () { self.connected = true; self._live = true; self._svcs = null; self._refreshed = false; return self; }, function (e) {
           call(BLE, 'disconnect', { deviceId: id }).catch(function () {});   // cancel a half-made connection
           throw e;
         });
@@ -155,17 +155,37 @@
     queued(id, function () { return call(BLE, 'disconnect', { deviceId: id }); }).catch(function () {});
     if (was) this._fireDisconnect();   // Chrome fires the event on a manual disconnect too
   };
+  var short = function (u) { u = String(u).toLowerCase(); return /^0000....-0000-1000-8000-00805f9b34fb$/.test(u) ? u.slice(4, 8) : u; };
   Gatt.prototype._services = function () {
     var self = this;
     if (self._svcs) return Promise.resolve(self._svcs);
     return queued(self.device.id, function () { return call(BLE, 'getServices', { deviceId: self.device.id }); })
-      .then(function (r) { self._svcs = (r && r.services) || []; return self._svcs; });
+      .then(function (r) {
+        self._svcs = (r && r.services) || [];
+        blog('services: ' + (self._svcs.length ? self._svcs.map(function (x) { return short(x.uuid); }).join(', ') : 'none'));
+        return self._svcs;
+      });
+  };
+  /* Android keeps its own saved copy of each device's services. If that copy goes stale or gets
+   * corrupted, the treadmill connects but seems to have no treadmill data, on this phone only.
+   * When a service is missing, clear Android's copy and read the device again (once per connection). */
+  Gatt.prototype._rediscover = function () {
+    var self = this, id = self.device.id;
+    blog('→ refreshing Android’s saved copy of the device’s services');
+    return queued(id, function () { return call(BLE, 'discoverServices', { deviceId: id, timeout: 15000 }); }, 20000)
+      .then(function () { self._svcs = null; return self._services(); });
   };
   Gatt.prototype.getPrimaryService = function (s) {
     var self = this, want = uuid(s);
     if (!this.connected) return Promise.reject(domErr('NetworkError', 'GATT Server is disconnected.'));
+    var find = function (list) { return list.filter(function (x) { return String(x.uuid).toLowerCase() === want; })[0]; };
     return this._services().then(function (list) {
-      var raw = list.filter(function (x) { return String(x.uuid).toLowerCase() === want; })[0];
+      var raw = find(list);
+      if (raw) return raw;
+      if (self._refreshed || !self.connected) return null;
+      self._refreshed = true;
+      return self._rediscover().then(find, function () { return null; });
+    }).then(function (raw) {
       if (!raw) throw domErr('NotFoundError', 'No Services matching UUID ' + want + ' found in Device.');
       return new BleService(self.device, raw);
     });
