@@ -64,10 +64,13 @@ button.link{border:none;min-height:auto;padding:.3rem 0;font-weight:500;text-dec
 button.danger{border-color:var(--track);color:var(--track)}
 button:focus-visible{outline:3px solid var(--infield);outline-offset:2px}
 
-.conn{display:grid;gap:.4rem;margin-bottom:.8rem}
-.crow{display:flex;align-items:center;justify-content:space-between;gap:.6rem}
+.conn{display:grid;grid-template-columns:minmax(0,1fr);gap:.4rem;margin-bottom:.8rem}
+.crow{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.6rem}
 .status{display:flex;align-items:center;gap:.45rem;font-size:.92rem;color:var(--muted);min-width:0}
-.status span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.status span:last-child{overflow-wrap:anywhere}
+.conn .link{white-space:normal;text-align:left}
+#bleLogBox{margin:.2rem 0 .8rem}#bleLogBox summary{cursor:pointer;color:var(--muted);font-weight:500;min-height:44px;display:flex;align-items:center}
+#bleLog{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.78rem;line-height:1.35;max-height:40vh;overflow:auto;background:var(--paper);border:1px solid var(--rule);border-radius:10px;padding:.6rem;margin:.2rem 0 .5rem}
 .dot{width:.6rem;height:.6rem;border-radius:50%;background:var(--rule);flex:none}
 .status[data-state="on"] .dot{background:var(--infield)}
 .status[data-state="busy"] .dot{background:var(--warn)}
@@ -1207,6 +1210,10 @@ body.picking{overflow:hidden}
   </div>
 
   <div class="msg" id="connMsg" hidden></div>
+  <details id="bleLogBox"><summary>Connection log</summary>
+    <pre id="bleLog">Nothing logged yet.</pre>
+    <div class="row"><button class="sm" id="bleCopy">Copy log</button><button class="sm" id="bleRefresh">Refresh</button></div>
+  </details>
   <div class="drow"><span></span><button class="sm primary" id="connClose">Done</button></div>
 </dialog>
 <dialog id="profDlg"></dialog>
@@ -2690,9 +2697,18 @@ async function connectTreadmill(showAll){
 }
 
 let tmAttempt = 0, tmLastErr = '';
+const bleNote = s => { const L = window.mmBleLog || (window.mmBleLog = []); L.push(new Date().toTimeString().slice(0, 8) + '  ' + s); if (L.length > 120) L.shift(); };
+function renderBleLog(){ const p = $('#bleLog'); if (p) p.textContent = (window.mmBleLog || []).join('\n') || 'Nothing logged yet.'; }
+$('#bleLogBox').addEventListener('toggle', renderBleLog);
+$('#bleRefresh').onclick = renderBleLog;
+$('#bleCopy').onclick = () => {
+  const t = `MeMentum ${(window.MM_BUILD || {}).version || ''}\n` + (window.mmBleLog || []).join('\n');
+  (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('Connection log copied'), () => toast('Couldn’t copy. Long-press the log to select it instead.'));
+};
 async function openTreadmill(quiet){
   if (!tmDev) return;
   const dev = tmDev, my = ++tmAttempt; // a newer attempt (e.g. after Choose) replaces this one
+  bleNote(`== treadmill attempt ${my} (${dev.name || dev.id})${quiet ? ', automatic' : ''}`);
   tmManual = false; tmConnecting = true; renderConn();
   try {
     const server = await withTimeout(dev.gatt.connect(), 35000);
@@ -2722,12 +2738,14 @@ async function openTreadmill(quiet){
       ctrl = { ...freshCtrl(), speed: true, ok: true, granted: true, speedRange: [1, 6, 0.1], inclineRange: [0, 0, 1] };
     }
     lastTs = null; lastElapsed = null; rememberDevice('tm', dev);
+    bleNote(`✓ treadmill ready${cpCh ? ', control available' : ''}`);
     if (!quiet && $('#connDlg').open) setTimeout(() => { if (ch) $('#connDlg').close(); }, 800);
     if (!quiet) showMsg('');
   } catch(e){
     if (my !== tmAttempt){ try { if (dev !== tmDev) dev.gatt.disconnect(); } catch(_){} return; }
     ch = null; cpCh = null; pp = null;
     tmLastErr = e.message === 'NOFTMS' ? 'it doesn’t send standard treadmill data' : String(e.message || e);
+    bleNote(`✗ attempt ${my} failed: ${tmLastErr}`);
     if (!quiet){
       if (e.message === 'NOFTMS') showMsg('Connected, but this device doesn’t send standard treadmill data. Make sure you picked the treadmill.');
       else showMsg('Couldn’t connect: ' + e.message + '. Close any other app using the treadmill and try again. If it keeps failing, tap Choose to pick it again.');
@@ -2738,6 +2756,7 @@ async function openTreadmill(quiet){
 }
 
 async function onTmDisconnect(){
+  bleNote('✗ treadmill disconnected' + (tmManual ? ' (you tapped Disconnect)' : ''));
   ch = null; cpCh = null; pp = null; ctrl.granted = false; lastTs = null; lastElapsed = null; live.speed = 0;
   renderConn(); renderLive();
   if (tmManual || tmReconnecting) return;

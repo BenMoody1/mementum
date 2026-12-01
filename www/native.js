@@ -14,7 +14,23 @@
   var C = window.Capacitor;
   if (!C || !C.isNativePlatform || !C.isNativePlatform()) return;
 
-  var call = function (plugin, method, opts) { return C.nativePromise(plugin, method, opts || {}); };
+  /* Connection log (Settings > Devices > Connection log): every Bluetooth step and its exact error,
+   * so a connection problem can be traced without guessing. Kept in memory only, newest 120 lines. */
+  var bleLog = window.mmBleLog = window.mmBleLog || [];
+  var blog = window.mmBleNote = function (s) {
+    bleLog.push(new Date().toTimeString().slice(0, 8) + '  ' + s);
+    if (bleLog.length > 120) bleLog.shift();
+  };
+  var QUIET = /^(isEnabled|getDevices|initialize|getServices|read|write|writeWithoutResponse)$/;
+  var call = function (plugin, method, opts) {
+    var p = C.nativePromise(plugin, method, opts || {});
+    if (plugin === 'BluetoothLe') {
+      var loud = !QUIET.test(method), what = method + (opts && opts.characteristic ? ' ' + String(opts.characteristic).slice(4, 8) : '');
+      if (loud) blog('→ ' + what);
+      p.then(function () { if (loud) blog('✓ ' + what); }, function (e) { blog('✗ ' + what + ': ' + ((e && (e.message || e.code)) || e)); });
+    }
+    return p;
+  };
   var listen = function (plugin, event, cb) { return C.addListener(plugin, event, cb); };
   var domErr = function (name, msg) { var e = new Error(msg); e.name = name; return e; };
   var define = function (obj, prop, value) {
@@ -117,7 +133,7 @@
     var self = this, id = this.device.id;
     return init().then(function () {
       if (self.connected) return self;
-      if (!self._discSub) self._discSub = listen(BLE, 'disconnected|' + id, function () { self._fireDisconnect(); });
+      if (!self._discSub) self._discSub = listen(BLE, 'disconnected|' + id, function () { blog('✗ treadmill/monitor dropped the connection (' + (self.device.name || id) + ')'); self._fireDisconnect(); });
       /* Android can keep a stale, half-open link after the treadmill drops. The treadmill only takes
        * one connection, so it then shows as connected but refuses every new attempt. Closing whatever
        * is left first, and giving the treadmill a moment to notice, clears that. A failed attempt
@@ -187,7 +203,9 @@
     ch.startNotifications = function () {
       var i = ids();
       if (ch._sub) { ch._sub.remove(); ch._sub = null; }
+      var first = true;
       ch._sub = listen(BLE, 'notification|' + i.deviceId + '|' + i.service + '|' + i.characteristic, function (ev) {
+        if (first) { first = false; blog('✓ first data on ' + String(i.characteristic).slice(4, 8)); }
         ch.value = toView(ev && ev.value);
         ch.dispatchEvent(new Event('characteristicvaluechanged'));
       });
