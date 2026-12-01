@@ -2689,13 +2689,13 @@ async function connectTreadmill(showAll){
   await openTreadmill(false);
 }
 
-let tmAttempt = 0;
+let tmAttempt = 0, tmLastErr = '';
 async function openTreadmill(quiet){
   if (!tmDev) return;
   const dev = tmDev, my = ++tmAttempt; // a newer attempt (e.g. after Choose) replaces this one
   tmManual = false; tmConnecting = true; renderConn();
   try {
-    const server = await withTimeout(dev.gatt.connect(), 15000);
+    const server = await withTimeout(dev.gatt.connect(), 35000);
     let svc = null, ppSvc = null;
     try { svc = await server.getPrimaryService(FTMS); } catch(e){}
     if (!svc){ try { ppSvc = await server.getPrimaryService(PITPAT); } catch(e){ throw new Error('NOFTMS'); } }
@@ -2727,6 +2727,7 @@ async function openTreadmill(quiet){
   } catch(e){
     if (my !== tmAttempt){ try { if (dev !== tmDev) dev.gatt.disconnect(); } catch(_){} return; }
     ch = null; cpCh = null; pp = null;
+    tmLastErr = e.message === 'NOFTMS' ? 'it doesn’t send standard treadmill data' : String(e.message || e);
     if (!quiet){
       if (e.message === 'NOFTMS') showMsg('Connected, but this device doesn’t send standard treadmill data. Make sure you picked the treadmill.');
       else showMsg('Couldn’t connect: ' + e.message + '. Close any other app using the treadmill and try again. If it keeps failing, tap Choose to pick it again.');
@@ -2740,15 +2741,17 @@ async function onTmDisconnect(){
   ch = null; cpCh = null; pp = null; ctrl.granted = false; lastTs = null; lastElapsed = null; live.speed = 0;
   renderConn(); renderLive();
   if (tmManual || tmReconnecting) return;
-  tmReconnecting = true;
-  for (let i = 1; i <= 3 && !ch && !tmManual; i++){
-    showMsg(`Treadmill disconnected. Reconnecting (attempt ${i} of 3)…`);
-    await sleep(1500 * i);
+  tmReconnecting = true; tmLastErr = '';
+  // fully close the old link first: a stale one makes the treadmill refuse every new attempt
+  try { tmDev && tmDev.gatt.disconnect(); } catch(e){}
+  for (let i = 1; i <= 5 && !ch && !tmManual; i++){
+    showMsg(`Treadmill disconnected. Reconnecting (attempt ${i} of 5)…${tmLastErr ? ` Last try: ${tmLastErr}.` : ''}`);
+    await sleep(2000 * i);
     if (!tmManual) await openTreadmill(true);
   }
   tmReconnecting = false;
   if (ch) showMsg('');
-  else if (!tmManual) showMsg('Treadmill disconnected. Tap Reconnect. Your current run is kept until you finish or discard it.');
+  else if (!tmManual) showMsg(`Treadmill disconnected${tmLastErr ? ` (${tmLastErr})` : ''}. Switch the treadmill off and on, then tap Reconnect. Your current walk/run is kept until you finish or discard it.`);
 }
 function disconnectTreadmill(){
   tmManual = true;

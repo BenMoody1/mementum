@@ -112,12 +112,22 @@
     this.device._chars.forEach(function (c) { if (c._sub) { c._sub.remove(); c._sub = null; } });
     this.device.dispatchEvent(new Event('gattserverdisconnected'));
   };
+  var pause = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
   Gatt.prototype.connect = function () {
     var self = this, id = this.device.id;
     return init().then(function () {
       if (self.connected) return self;
       if (!self._discSub) self._discSub = listen(BLE, 'disconnected|' + id, function () { self._fireDisconnect(); });
-      return queued(id, function () { return call(BLE, 'connect', { deviceId: id, timeout: 12000 }); }, 15000)
+      /* Android can keep a stale, half-open link after the treadmill drops. The treadmill only takes
+       * one connection, so it then shows as connected but refuses every new attempt. Closing whatever
+       * is left first, and giving the treadmill a moment to notice, clears that. A failed attempt
+       * (often Android's "133" error) gets one more try from a clean slate. */
+      var attempt = function () {
+        return queued(id, function () { return call(BLE, 'disconnect', { deviceId: id }).catch(function () {}); }, 5000)
+          .then(function () { return pause(700); })
+          .then(function () { return queued(id, function () { return call(BLE, 'connect', { deviceId: id, timeout: 12000 }); }, 15000); });
+      };
+      return attempt().catch(function () { return pause(1500).then(attempt); })
         .then(function () { self.connected = true; self._live = true; self._svcs = null; return self; }, function (e) {
           call(BLE, 'disconnect', { deviceId: id }).catch(function () {});   // cancel a half-made connection
           throw e;
